@@ -1,0 +1,104 @@
+clear; clc; close all;
+
+%% (a) Load data and identify sampling frequency
+load('97.mat'); load('105.mat');
+xn = X097_DE_time(:);   Fs_n = 48000;   % normal baseline (assumed, state in report)
+xf = X105_DE_time(:);   Fs_f = 12000;   % inner race fault, 0.007", 12k DE (from website)
+
+% Bring normal signal to 12 kHz: FFT low-pass, then keep every 4th sample
+M  = length(xn);
+Xt = fft(xn);
+ff = (0:M-1)'*Fs_n/M;  ff = min(ff, Fs_n - ff);   % two-sided frequency axis
+Xt(ff > 5500) = 0;                                % anti-alias low-pass
+xl = real(ifft(Xt));
+xn = xl(1:Fs_n/Fs_f:end);
+Fs = Fs_f;
+
+fprintf('Normal : %d samples at 48 kHz -> %d at 12 kHz\n', M, length(xn));
+fprintf('Fault  : %d samples at %d Hz (%.2f s)\n', length(xf), Fs, length(xf)/Fs);
+
+% Same number of samples for both
+N  = min(length(xn), length(xf));
+N  = 2*floor(N/2);          % make N even so N/2 is an integer
+xn = xn(1:N);  xf = xf(1:N);
+xn = xn - mean(xn);  xf = xf - mean(xf);          % remove DC
+
+%% (b) DFT magnitude spectrum (Hann window)
+w  = 0.5*(1 - cos(2*pi*(0:N-1)'/(N-1)));          % Hann window
+cg = sum(w)/N;                                    % coherent gain
+Xn = fft(xn.*w);  Xf = fft(xf.*w);
+f  = (0:N/2)'*Fs/N;
+Pn = abs(Xn(1:N/2+1))/(N*cg);  Pn(2:end-1) = 2*Pn(2:end-1);
+Pf = abs(Xf(1:N/2+1))/(N*cg);  Pf(2:end-1) = 2*Pf(2:end-1);
+
+figure;
+subplot(3,1,1); plot((0:N-1)/Fs, xn); hold on; plot((0:N-1)/Fs, xf);
+xlim([0 0.2]); xlabel('Time (s)'); ylabel('Accel.'); legend('Normal','Inner race fault');
+title('Time-domain signals (first 0.2 s)');
+subplot(3,1,2); plot(f, Pn); xlim([0 Fs/2]); xlabel('Frequency (Hz)'); ylabel('|X(f)|');
+title('DFT magnitude: Normal');
+subplot(3,1,3); plot(f, Pf); xlim([0 Fs/2]); xlabel('Frequency (Hz)'); ylabel('|X(f)|');
+title('DFT magnitude: Inner race fault');
+
+%% (c) Dominant frequencies and comparison
+[pkN, locN] = topPeaks(Pn, f, 8, 20);
+[pkF, locF] = topPeaks(Pf, f, 8, 20);
+disp(table(locN, pkN, 'VariableNames', {'Normal_Hz','Normal_Amp'}));
+disp(table(locF, pkF, 'VariableNames', {'Fault_Hz','Fault_Amp'}));
+
+figure;
+plot(f, Pn); hold on; plot(f, Pf);
+xlim([0 1000]); xlabel('Frequency (Hz)'); ylabel('|X(f)|');
+legend('Normal','Inner race fault'); title('Low-frequency comparison (0-1000 Hz)');
+
+%% (d) Frequency resolution
+df = Fs/N;
+fprintf('Frequency resolution df = Fs/N = %d/%d = %.4f Hz (record length T = %.2f s)\n', Fs, N, df, N/Fs);
+
+%% (e) Relate peaks to shaft speed and bearing fault frequencies
+rpm = X105RPM;  fr = rpm/60;
+BPFI = 5.4152*fr;  BPFO = 3.5848*fr;  BSF = 2.357*fr;  FTF = 0.39828*fr;  % verify on CWRU site
+fprintf('Shaft speed: %.0f rpm = %.2f Hz\n', rpm, fr);
+fprintf('BPFI=%.2f Hz, BPFO=%.2f Hz, BSF=%.2f Hz, FTF=%.2f Hz\n', BPFI, BPFO, BSF, FTF);
+
+figure;
+plot(f, Pf); hold on; xlim([0 600]);
+xline(fr,'--g','1X'); xline(2*fr,'--g','2X');
+xline(BPFI,'--r','BPFI'); xline(2*BPFI,'--r','2xBPFI'); xline(3*BPFI,'--r','3xBPFI');
+xline(BPFI-fr,':k'); xline(BPFI+fr,':k');
+xlabel('Frequency (Hz)'); ylabel('|X(f)|'); title('Fault spectrum with expected frequencies');
+
+marks = [fr, BPFI, 2*BPFI, 3*BPFI];
+names = {'1X','BPFI','2xBPFI','3xBPFI'};
+for k = 1:numel(marks)
+    [~,i] = min(abs(f - marks(k)));
+    fprintf('%-7s %.1f Hz | Normal: %.5f | Fault: %.5f\n', names{k}, marks(k), Pn(i), Pf(i));
+end
+
+%% Evidence for submission
+fprintf('\n--- DATA EVIDENCE ---\n');
+fprintf('97.mat : X097_DE_time, %d samples, RPM = %.0f\n', length(X097_DE_time), X097RPM);
+fprintf('105.mat: X105_DE_time, %d samples, RPM = %.0f\n', length(X105_DE_time), X105RPM);
+
+figs = findall(0,'Type','figure');
+for k = 1:numel(figs)
+    exportgraphics(figs(k), sprintf('figure_%d.png', figs(k).Number), 'Resolution', 200);
+end
+writetable(table(locN, pkN, 'VariableNames', {'Normal_Hz','Normal_Amp'}), 'peaks_normal.csv');
+writetable(table(locF, pkF, 'VariableNames', {'Fault_Hz','Fault_Amp'}),   'peaks_fault.csv');
+
+%% Local function (must stay at the end of the script)
+function [pk, loc] = topPeaks(P, f, nPeaks, minDist)
+    idx = find(P(2:end-1) > P(1:end-2) & P(2:end-1) >= P(3:end)) + 1;  % local maxima
+    [~, order] = sort(P(idx), 'descend');
+    idx = idx(order);
+    chosen = [];
+    for k = 1:numel(idx)
+        if isempty(chosen) || all(abs(f(idx(k)) - f(chosen)) >= minDist)
+            chosen(end+1) = idx(k); %#ok<AGROW>
+        end
+        if numel(chosen) >= nPeaks, break; end
+    end
+    pk  = P(chosen(:));
+    loc = f(chosen(:));
+end
